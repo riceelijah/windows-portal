@@ -749,7 +749,9 @@ def guard_webhelper(name, secs=600):
                             os.kill(pid, 9)
                         except OSError:
                             pass
-    threading.Thread(target=watch, daemon=True).start()
+    t = threading.Thread(target=watch, daemon=True)
+    t.start()
+    return t
 
 
 def steam_elsewhere(name):
@@ -776,7 +778,7 @@ def run(name, exe, *args, wait=True):
         exe, args = "steam.exe", ("-applaunch", appid, *args)  # Steam hands what follows the app id to the game
     if steam := steam_exe(name, exe):  # -noverifyfiles: else Steam "repairs" the stand-in at startup
         fix_steam(name)
-        guard_webhelper(name)
+        guard = guard_webhelper(name)
         # ...but not before Steam's first update: with the flag, a fresh install shows "Fatal Error" and stops
         exe, args = str(steam), (("-noverifyfiles",) if (steam.parent / "steamui.dll").exists() else ()) + steam_flags(name) + tuple(args)
     low = exe.lower()
@@ -784,7 +786,14 @@ def run(name, exe, *args, wait=True):
            [w, "start", "/unix", exe] if low.endswith(".lnk") else [w, exe])
     # A game's own graphics layer (wine10, arm64) rides in the environment: through Steam it applies if this starts Steam.
     proc = subprocess.Popen([*cmd, *args], env=env(name, game), cwd=Path(exe).parent if os.path.exists(exe) else None)
-    return proc.wait() if wait else proc
+    if not wait:
+        return proc
+    rc = proc.wait()
+    if steam:  # Steam restarts itself after an update, which ends proc: keep the guard alive while Steam runs
+        time.sleep(15)
+        while guard.is_alive() and any(e == "steam.exe" for _, e, _ in procs(exe_pids(name))):
+            time.sleep(5)
+    return rc
 
 
 def tricks(name, *verbs):
@@ -2001,21 +2010,17 @@ def mac_app(name, target, title=None):
     (app / "Contents/MacOS").mkdir(parents=True, exist_ok=True)
     exports = " ".join(f"{k}={shlex.quote(v)}" for k, v in wine_env(name, target).items())
     script = app / "Contents/MacOS/launch"
-    launch, fix = shlex.quote(target), ""
-    appid = steam_appid(name, target)
-    if steam := steam_exe(name, "steam.exe" if appid else target):  # same as fix_steam() and run(), in shell so it repeats after Steam updates
-        (DATA / "steamwebhelper.exe").write_bytes(WEBHELPER)
-        w, d = shlex.quote(str(DATA / "steamwebhelper.exe")), shlex.quote(str(steam.parent / "bin/cef/cef.win64"))
-        fix = f'cmp -s {w} {d}/steamwebhelper.exe || {{ mv -f {d}/steamwebhelper.exe {d}/steamwebhelper_real.exe && cp {w} {d}/steamwebhelper.exe; }}\n'
-        ui_dll = shlex.quote(str(steam.parent / "steamui.dll"))  # checked at each launch: fresh installs need the update
-        launch = (f"{shlex.quote(str(steam))} $([ -f {ui_dll} ] && echo -noverifyfiles) {' '.join(steam_flags(name))}" +
-                  (f" -applaunch {appid}" if appid else ""))
+    me = shlex.quote(sys.executable) + ("" if FROZEN else " " + shlex.quote(str(Path(__file__).resolve())))
+    me = f"WINEPREFIX={shlex.quote(str(bottle(name)))} exec {me}"  # marks the bottle for the owner check above
     if hit := launcher_app_of(name, target):  # via Legendary/Nile for the login token, so through this script
-        me = shlex.quote(sys.executable) + ("" if FROZEN else " " + shlex.quote(str(Path(__file__).resolve())))
-        script.write_text(f"#!/bin/sh\nexec {me} store play {hit[0]} {shlex.quote(hit[1])}\n")
+        script.write_text(f"#!/bin/sh\n{me} store play {hit[0]} {shlex.quote(hit[1])}\n")
+    elif steam_exe(name, "steam.exe" if steam_appid(name, target) else target):
+        # through run(): Steam updates itself after it starts and overwrites the webhelper stand-in, and only run()
+        # keeps watching to put it back (guard_webhelper); a one-off fix in this script left Steam's window black
+        script.write_text(f"#!/bin/sh\n{me} run {shlex.quote(name)} {shlex.quote(target)}\n")
     else:
-        script.write_text(f"#!/bin/sh\ncd {shlex.quote(str(Path(target).parent))}\n{fix}"
-                          f"export {exports}\nexec {shlex.quote(wine(name))} start /unix {launch}\n")
+        script.write_text(f"#!/bin/sh\ncd {shlex.quote(str(Path(target).parent))}\n"
+                          f"export {exports}\nexec {shlex.quote(wine(name))} start /unix {shlex.quote(target)}\n")
     script.chmod(0o755)
     plist = {"CFBundleExecutable": "launch", "CFBundleName": title, "CFBundlePackageType": "APPL",
              "CFBundleIdentifier": f"local.windowsportal.{name}.{zlib.crc32(target.encode())}", "LSUIElement": True}
