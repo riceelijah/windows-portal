@@ -33,7 +33,7 @@
   python3 portal.py run NAME FILE [args]   # .exe, .msi, .bat or .lnk
   python3 portal.py app NAME FILE [TITLE]  # make a Mac app in ~/Applications/Windows Portal
   python3 portal.py config NAME            # winecfg
-  python3 portal.py tricks NAME [verbs]    # winetricks (e.g. vcrun2022 corefonts)
+  python3 portal.py tricks NAME [verbs]    # winetricks (e.g. d3dx9 corefonts)
   python3 portal.py kill NAME              # force quit everything in a bottle
   python3 portal.py export NAME DEST       # writes DEST.tar.gz
   python3 portal.py store login STORE [CODE]     # epic, gog, itch or amazon; without CODE, opens the sign-in page
@@ -47,7 +47,7 @@
 
 Every bottle is 64-bit and runs 32-bit programs too (WoW64); this Wine can't make pure 32-bit bottles.
 Add your own installers to ~/Library/Application Support/WindowsPortal/catalog.json:
-  {"My App": {"url": "https://.../setup.exe", "file": "myapp-setup.exe", "tricks": ["vcrun2022"]}}
+  {"My App": {"url": "https://.../setup.exe", "file": "myapp-setup.exe", "tricks": ["corefonts"]}}
 """
 import base64, hashlib, json, os, platform, re, signal, struct, threading, time, zlib, plistlib, shlex, shutil, subprocess, sys, tarfile
 import urllib.error, urllib.parse, urllib.request
@@ -108,6 +108,11 @@ PINNED = {  # download: (url, sha256). Pinned, so a changed file is refused rath
     "arm64-renderers": ("https://github.com/gauthierpiarrette/highball-engine/releases/download/renderers-arm64-20261015T181326Z-arm64-r1/renderers-arm64-20261015T181326Z-arm64-r1.tar.gz",
                         "9476a69f2b4fc63c4da25888e1d36a41e5f1884f7c39809e1c03c1c577e15136"),
 }
+# Wine loads its own copies of these even once Microsoft's Visual C++ runtime is installed. The native engine's
+# vcruntime140_1 has no version number, so Unreal games decide the runtime is missing and ask to install it on every
+# launch. Preferring Microsoft's costs nothing in a bottle without it: Wine then falls back to its own.
+VCRUNTIME = ("concrt140,msvcp140,msvcp140_1,msvcp140_2,msvcp140_atomic_wait,msvcp140_codecvt_ids,"
+             "vcamp140,vccorlib140,vcomp140,vcruntime140,vcruntime140_1=n,b")
 D3DMETAL_LICENSE = ("D3DMetal is Apple's, from the Game Porting Toolkit. Apple's license allows non-commercial use only, "
                     "to develop, test or evaluate games on Apple hardware, and forbids modifying or redistributing it.")
 
@@ -158,7 +163,10 @@ CATALOG = {
                    "file": "Battle.net-Setup.exe", "engine": "wine"},
     "Firefox": {"url": "https://download.mozilla.org/?product=firefox-latest&os=win64&lang=en-US", "file": "FirefoxSetup.exe", "engine": "wine"},
     "7-Zip": {"url": "https://www.7-zip.org/a/7z2409-x64.exe", "file": "7z2409-x64.exe", "args": ["/S"]},
-    "Visual C++ 2015-2022 runtime": {"tricks": ["vcrun2022"]},
+    # Microsoft's links to the latest. winetricks' vcrun2022 is pinned to 14.44, too old for Unreal 5.8 games (14.50).
+    "Visual C++ 2015-2022 runtime": {"urls": [["https://aka.ms/vc14/vc_redist.x86.exe", "vc_redist.x86.exe"],
+                                              ["https://aka.ms/vc14/vc_redist.x64.exe", "vc_redist.x64.exe"]],
+                                     "args": ["/install", "/quiet", "/norestart"]},
     ".NET Framework 4.8": {"tricks": ["dotnet48"]},
     "DirectX 9 extras (d3dx9)": {"tricks": ["d3dx9"]},
     "Microsoft core fonts": {"tricks": ["corefonts"]},
@@ -491,7 +499,7 @@ def wine_env(name, target=None):
             # gameoverlayrenderer: Steam's in-game overlay hangs games under Wine (Portal spun at 100% CPU, no window).
             # Steam passes its environment to the games it launches, so this covers them too.
             "WINEDLLOVERRIDES": ";".join([os.environ.get("WINEDLLOVERRIDES", "winemenubuilder.exe=d;gameoverlayrenderer=d"),
-                                          *overrides, *own_overrides]),
+                                          VCRUNTIME, *overrides, *own_overrides]),
             **({} if engine(name) == "arm64" else {"ROSETTA_ADVERTISE_AVX": "1"}), **extra, **own}
 
 
@@ -981,6 +989,11 @@ def install(name, item):
         tricks(name, "-q", *e["tricks"])
     if e.get("url"):
         run(name, str(download(e["url"], e.get("file") or "setup.exe")), *e.get("args", []))
+    for url, file in e.get("urls", []):  # always the latest, so never from the cache
+        (CACHE / file).unlink(missing_ok=True)
+        rc = run(name, str(download(url, file)), *e.get("args", []))
+        if rc not in (0, 1638 & 255, 3010 & 255):  # a newer one is installed; done, but wants a restart
+            sys.exit(f"{file} failed with code {rc}")
     if item == "Steam" and engine(name) == "wine10" and "sync" not in cfg(name):
         sync_mode(name, "none")  # Steam's window hangs under msync/esync on this Wine
         print(f"{name}: sync set to none for Steam's window; python3 portal.py sync {name} msync trades that for game speed")
