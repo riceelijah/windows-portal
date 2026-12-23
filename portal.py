@@ -431,6 +431,7 @@ def wine(name):
     eng = engine(name)
     if eng == "arm64":
         link_wineloader()  # Highball.app may have moved or updated since the last launch
+        patch_moltenvk()  # engines installed before this fix existed
     p = ENGINES[eng]
     if not p.exists():
         sys.exit(f"{ENGINE_NAMES[eng]} isn't installed. Run: python3 portal.py "
@@ -480,6 +481,29 @@ def link_wineloader():
         elif link.exists():
             link.replace(link.with_name("wine.unsigned"))
         link.symlink_to(target)
+
+
+# Same-length edits to the native engine's MoltenVK. To zero a compute shader's shared memory it writes Metal code that
+# uses gl_WorkGroupSize without declaring it, so the shader never compiles: Megabonk's ambient occlusion turned the whole
+# scene black. Here thread 0 clears all of it and the others one word each, which needs no size but is a bit slower.
+# hb3 tags MoltenVK's shader cache, which keeps the broken code; under a new tag it starts a fresh one.
+MOLTENVK_FIXES = ((b" = gl_WorkGroupSize.x * gl_WorkGroupSize.y * gl_WorkGroupSize.z;\0",
+                   b" = gl_LocalInvocationIndex ? 1u << 30 : 1u;"), (b"\0hb3\0", b"\0wp3"))
+
+
+def patch_moltenvk():
+    """Applies MOLTENVK_FIXES to the installed native engine; leaves a MoltenVK that's already patched or different alone."""
+    lib = ARM / "engine/lib/libMoltenVK.dylib"
+    data = lib.read_bytes() if lib.exists() else b""
+    if any(data.count(old) != 1 for old, _ in MOLTENVK_FIXES):
+        return
+    for old, new in MOLTENVK_FIXES:
+        data = data.replace(old, new.ljust(len(old) - 1) + b"\0")
+    tmp = lib.with_name(f"libMoltenVK.{os.getpid()}.part")  # swapped in whole, so a running game keeps the one it opened
+    tmp.write_bytes(data)
+    tmp.chmod(0o755)
+    signed = subprocess.run(["codesign", "-f", "-s", "-", "-i", "libMoltenVK", str(tmp)], capture_output=True).returncode == 0
+    tmp.replace(lib) if signed else tmp.unlink()  # macOS kills a program that loads a library whose signature is stale
 
 
 def bottle(name, exists=True):
@@ -597,6 +621,7 @@ def get_arm64():
             f.unlink()
         tmp.rename(ARM)
     link_wineloader()
+    patch_moltenvk()
 
 
 def copy_games(src, dest):

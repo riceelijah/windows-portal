@@ -105,6 +105,9 @@ borrows the signed loader inside Highball.app (or the one `WINDOWSPORTAL_WINELOA
 
 - Graphics are `vkd3d` (DirectX 10–12, the default), `dxvk` (DirectX 10–11) and `wined3d`. No D3DMetal or DXMT, so
   many games run slower than on `wine10` today.
+- Windows Portal patches the engine's MoltenVK on install or the next launch, because it fails to compile some compute
+  shaders (Megabonk's shadows, for one). Those shaders clear their memory a bit slower in exchange, and each game
+  rebuilds its shader cache once.
 - Make a new bottle for it (`python3 portal.py new NAME win10 arm64`); bottles don't convert between it and the Intel
   engines. `python3 portal.py copy-games OLD NEW` clones `C:\Games` across without using extra disk.
 
