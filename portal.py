@@ -1192,7 +1192,7 @@ def _sync_steam():
         return {}
     for key in gone:  # uninstalled in Steam
         unplace_steam_game(synced.pop(key))
-    for key, (src, appid, title, folder, stamp) in changed.items():  # new or updated in Steam
+    for key, (src, appid, title, folder, stamp, _) in changed.items():  # new or updated in Steam
         if key in synced:
             unplace_steam_game(synced[key])
         # D3DMetal is GPTK's: DirectX 12 needs it, and Highball's database names it best for some DX11 games too.
