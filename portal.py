@@ -119,7 +119,8 @@ D3DMETAL_LICENSE = ("D3DMetal is Apple's, from the Game Porting Toolkit. Apple's
 # Fixes for Steam games, keyed on app id, applied when the game starts from the library (and to its clone in the
 # GPTK bottle): launch arguments, environment, a graphics layer, or a warning shown before launch. Found by
 # Bridgeplay (github.com/raymondchins/Bridgeplay) and PCGamingWiki; each entry says where. Add your own with the
-# same shape in ~/Library/Application Support/WindowsPortal/gamefixes.json; its keys win per game:
+# same shape in ~/Library/Application Support/WindowsPortal/gamefixes.json; its keys win per game
+# (unreal_dx11, an Unreal game's folder in AppData/Local for fix_unreal, only works here):
 #   {"1422450": {"args": ["-dx11"], "env": {"SteamDeck": "1"}, "graphics": "d3dmetal", "note": "why"}}
 GAMEFIXES = {
     "1422450": {"title": "Deadlock", "args": ["-dx11", "+snd_autodetect_latency", "0", "+snd_mixahead", "0.05"],
@@ -141,6 +142,9 @@ GAMEFIXES = {
                 "warn": "needs hardware ray tracing, which MoltenVK doesn't expose; Bridgeplay found it won't start"},
     "2677660": {"title": "Indiana Jones and the Great Circle", "source": "Bridgeplay compat/games.json",
                 "warn": "needs hardware ray tracing, which MoltenVK doesn't expose; Bridgeplay found it won't start"},
+    "3110070": {"title": "Fever Meme", "unreal_dx11": "TheTrollGame", "source": "tested on the native engine",
+                "note": "on the native engine, DirectX 12 runs out of video memory and its anti-aliasing blurs the "
+                        "scene to one flat color; DirectX 11 does neither"},
     "546560": {"title": "Half-Life: Alyx", "warn": "VR only", "source": "Bridgeplay compat/games.json"},
 }
 # Environment a game's own settings may set (python3 portal.py game NAME PROGRAM env KEY=VALUE): the graphics layers'
@@ -328,6 +332,8 @@ def describe_fix(fix):
     bits = [*fix.get("args", []), *(f"{k}={v}" for k, v in (fix.get("env") or {}).items())]
     if fix.get("graphics"):
         bits.append(f"graphics {fix['graphics']}")
+    if fix.get("unreal_dx11"):
+        bits.append("DirectX 11")
     return (" ".join(bits) + (f": {fix['note']}" if fix.get("note") else "")) if bits else ""
 
 
@@ -504,6 +510,28 @@ def patch_moltenvk():
     tmp.chmod(0o755)
     signed = subprocess.run(["codesign", "-f", "-s", "-", "-i", "libMoltenVK", str(tmp)], capture_output=True).returncode == 0
     tmp.replace(lib) if signed else tmp.unlink()  # macOS kills a program that loads a library whose signature is stale
+
+
+# Unreal fills its color grading table with a geometry shader, which Metal doesn't have, so the 3D scene comes out black
+# behind a working menu. Its compute path does the same job without one. Every Unreal game reads UserEngine.ini.
+UNREAL_COMPUTE = "[SystemSettings]\nr.PostProcessing.PreferCompute=1\n"
+UNREAL_DX11 = "[/Script/WindowsTargetPlatform.WindowsTargetSettings]\nDefaultGraphicsRHI=DefaultGraphicsRHI_DX11\n"
+
+
+def fix_unreal(name):
+    """Writes the Unreal settings the native engine needs into a bottle, leaving files that already exist alone. They're
+    files and not launch arguments so they also apply to games started from Steam's own window."""
+    if engine(name) != "arm64":
+        return
+    games = [f["unreal_dx11"] for f in GAMEFIXES.values() if "unreal_dx11" in f]
+    for local in (bottle(name) / "drive_c/users").glob("*/AppData/Local"):
+        files = {local / "Unreal Engine/Engine/Config/UserEngine.ini": UNREAL_COMPUTE,
+                 **{local / g / "Saved/Config/Windows/Engine.ini": UNREAL_DX11 for g in games}}
+        for file, text in files.items():
+            if not file.exists():
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text(text)
+                file.chmod(0o444)  # shipped games delete a writable Engine.ini when they start
 
 
 def bottle(name, exists=True):
@@ -806,6 +834,7 @@ def run(name, exe, *args, wait=True):
         return proc.wait() if wait else proc
     w, game = wine(name), exe
     reap(name)
+    fix_unreal(name)
     args = (*args, *game_env(name, exe)[2])  # the game's launch arguments: its fix's, then its own settings'
     if appid := steam_appid(name, exe):  # Steam games launch through Steam: it adds their launch options and DRM
         exe, args = "steam.exe", ("-applaunch", appid, *args)  # Steam hands what follows the app id to the game

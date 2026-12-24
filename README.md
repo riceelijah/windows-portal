@@ -108,6 +108,10 @@ borrows the signed loader inside Highball.app (or the one `WINDOWSPORTAL_WINELOA
 - Windows Portal patches the engine's MoltenVK on install or the next launch, because it fails to compile some compute
   shaders (Megabonk's shadows, for one). Those shaders clear their memory a bit slower in exchange, and each game
   rebuilds its shader cache once.
+- Unreal games can draw a black scene behind a working menu, because they build a color table with a geometry shader and Metal
+  has none. Windows Portal turns on Unreal's compute path instead, with a `UserEngine.ini` in the bottle that every Unreal
+  game reads. Fever Meme also gets DirectX 11, as DirectX 12 ran out of video memory. Both are read-only files, so delete
+  the file if you want to write your own.
 - Make a new bottle for it (`python3 portal.py new NAME win10 arm64`); bottles don't convert between it and the Intel
   engines. `python3 portal.py copy-games OLD NEW` clones `C:\Games` across without using extra disk.
 
